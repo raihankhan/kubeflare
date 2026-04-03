@@ -19,23 +19,23 @@ type Theme struct {
 // KubeflareTheme is the default deep-purple-to-light-purple palette.
 var KubeflareTheme = Theme{
 	Name:      "Kubeflare",
-	BG:        lipgloss.Color("#0D0015"),
-	Surface:   lipgloss.Color("#1A0030"),
-	Primary:   lipgloss.Color("#9370DB"),
-	Secondary: lipgloss.Color("#C0A0FF"),
-	Text:      lipgloss.Color("#EDE0FF"),
-	Subtle:    lipgloss.Color("#6A4A8A"),
-	Active:    lipgloss.Color("#B06EF5"),
+	BG:        lipgloss.Color("#231942"),
+	Surface:   lipgloss.Color("#5e548e"),
+	Primary:   lipgloss.Color("#9f86c0"),
+	Secondary: lipgloss.Color("#be95c4"),
+	Text:      lipgloss.Color("#e0b1cb"),
+	Subtle:    lipgloss.Color("#5e548e"),
+	Active:    lipgloss.Color("#be95c4"),
 	Error:     lipgloss.Color("#FF6B6B"),
 	Warning:   lipgloss.Color("#FFA500"),
 }
 
 // BannerGradient provides per-row colors for the ASCII banner.
 var BannerGradient = []lipgloss.Color{
-	lipgloss.Color("#4B0082"),
-	lipgloss.Color("#5E1099"),
-	lipgloss.Color("#7120B0"),
-	lipgloss.Color("#8540C8"),
-	lipgloss.Color("#9370DB"),
-	lipgloss.Color("#A78BFA"),
+	lipgloss.Color("#7d48d7ff"),
+	lipgloss.Color("#9182ddff"),
+	lipgloss.Color("#9f86c0"),
+	lipgloss.Color("#be95c4"),
+	lipgloss.Color("#e0b1cb"),
+	lipgloss.Color("#e0b1cb"),
 }

@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/tools/clientcmd/api"
 )
 
 // KubeContext holds display information about a kubeconfig context.
@@ -94,6 +95,41 @@ func SetContextNamespace(kubeconfigPath, contextName, namespace string) error {
 	}
 	ctx.Namespace = namespace
 	config.Contexts[contextName] = ctx
+	if err := clientcmd.WriteToFile(*config, kubeconfigPath); err != nil {
+		return fmt.Errorf("writing kubeconfig: %w", err)
+	}
+	return nil
+}
+
+// AddNewContext adds a new context, cluster, and user to the kubeconfig.
+func AddNewContext(kubeconfigPath, contextName, clusterName, serverURL, userName, token string) error {
+	config, err := clientcmd.LoadFromFile(kubeconfigPath)
+	if err != nil {
+		return fmt.Errorf("loading kubeconfig: %w", err)
+	}
+
+	if config.Clusters == nil {
+		config.Clusters = make(map[string]*api.Cluster)
+	}
+	config.Clusters[clusterName] = &api.Cluster{
+		Server: serverURL,
+	}
+
+	if config.AuthInfos == nil {
+		config.AuthInfos = make(map[string]*api.AuthInfo)
+	}
+	config.AuthInfos[userName] = &api.AuthInfo{
+		Token: token,
+	}
+
+	if config.Contexts == nil {
+		config.Contexts = make(map[string]*api.Context)
+	}
+	config.Contexts[contextName] = &api.Context{
+		Cluster:  clusterName,
+		AuthInfo: userName,
+	}
+
 	if err := clientcmd.WriteToFile(*config, kubeconfigPath); err != nil {
 		return fmt.Errorf("writing kubeconfig: %w", err)
 	}

@@ -19,10 +19,11 @@ type navEntry struct {
 
 var navEntries = []navEntry{
 	{label: "Contexts", view: ViewContextList, available: true},
+	{label: "Add Context", view: ViewAddContext, available: true},
 	{label: "Namespaces", view: ViewNamespaceList, available: true},
 	{divider: true},
 	{label: "Pods", view: ViewPodList},
-	{label: "Secrets", view: ViewSecretList},
+	{label: "Secrets", view: ViewSecretList, available: true},
 	{label: "ConfigMaps", view: ViewConfigMapList},
 	{label: "Port Forwards", view: ViewPortForward},
 	{label: "Tools", view: ViewDebugPod},

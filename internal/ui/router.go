@@ -5,6 +5,7 @@ type ViewState int
 
 const (
 	ViewContextList ViewState = iota
+	ViewAddContext
 	ViewNamespaceList
 	ViewPodList
 	ViewPodDetail

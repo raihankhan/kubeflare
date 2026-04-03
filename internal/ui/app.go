@@ -11,6 +11,8 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/raihankhan/kubeflare/internal/kube"
 )
 
@@ -20,6 +22,8 @@ type contextListLoadedMsg struct{ contexts []kube.KubeContext }
 type contextListErrMsg struct{ err error }
 type namespacesLoadedMsg struct{ namespaces []string }
 type namespacesErrMsg struct{ err error }
+type secretsLoadedMsg struct{ secrets []corev1.Secret }
+type secretsErrMsg struct{ err error }
 type statusClearMsg struct{}
 
 // ── app state ──────────────────────────────────────────────────────────────
@@ -48,10 +52,13 @@ type AppModel struct {
 	theme          Theme
 
 	// sub-models
-	sidebar       SidebarModel
-	contextView   ContextListModel
-	namespaceView NamespaceListModel
-	spinner       spinner.Model
+	sidebar        SidebarModel
+	contextView    ContextListModel
+	addContextView AddContextModel
+	namespaceView  NamespaceListModel
+	secretView     SecretListModel
+	secretForm     SecretFormModel
+	spinner        spinner.Model
 
 	// status bar
 	statusText  string
@@ -95,7 +102,10 @@ func NewAppModel(kubeconfigPath, contextOverride, nsOverride string) AppModel {
 		theme:          theme,
 		sidebar:        NewSidebarModel(styles),
 		contextView:    NewContextListModel(styles),
+		addContextView: NewAddContextModel(kubeconfigPath, styles),
 		namespaceView:  NewNamespaceListModel(styles),
+		secretView:     NewSecretListModel(styles),
+		secretForm:     NewSecretFormModel(kube.NewClientFactory(kubeconfigPath), currentCtx, currentNS, styles, nil),
 		spinner:        sp,
 	}
 }
@@ -119,7 +129,10 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		contentH := m.contentHeight()
 		m.sidebar = m.sidebar.SetSize(sidebarWidth, m.bodyHeight())
 		m.contextView = m.contextView.SetSize(m.mainWidth(), contentH)
+		m.addContextView = m.addContextView.SetSize(m.mainWidth(), contentH)
 		m.namespaceView = m.namespaceView.SetSize(m.mainWidth(), contentH)
+		m.secretView = m.secretView.SetSize(m.mainWidth(), contentH)
+		m.secretForm = m.secretForm.SetSize(m.mainWidth(), contentH)
 		return m, nil
 
 	// ── greeting: any key enters main UI ──
@@ -165,6 +178,20 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			clearStatusAfter(4*time.Second),
 		)
 
+	// ── context added ──
+	case ContextAddedMsg:
+		m.statusText = "✓ Added context: " + msg.ContextName
+		m.statusIsErr = false
+		m.navStack.Back()
+		m.sidebar = m.sidebar.SetCurrent(ViewContextList)
+		// Reset the form in add context view
+		m.addContextView = NewAddContextModel(m.kubeconfigPath, m.styles)
+		m.addContextView = m.addContextView.SetSize(m.mainWidth(), m.contentHeight())
+		return m, tea.Batch(
+			loadContextsCmd(m.kubeconfigPath),
+			clearStatusAfter(4*time.Second),
+		)
+
 	// ── namespace data ──
 	case namespacesLoadedMsg:
 		m.namespaceView = m.namespaceView.SetNamespaces(msg.namespaces, m.currentNS)
@@ -172,6 +199,55 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case namespacesErrMsg:
 		m.statusText = "Failed to load namespaces: " + msg.err.Error()
+		m.statusIsErr = true
+		return m, clearStatusAfter(5 * time.Second)
+
+	// ── secrets data ──
+	case secretsLoadedMsg:
+		m.secretView = m.secretView.SetSecrets(msg.secrets)
+		return m, nil
+
+	case secretsErrMsg:
+		m.statusText = "Failed to load secrets: " + msg.err.Error()
+		m.statusIsErr = true
+		return m, clearStatusAfter(5 * time.Second)
+
+	// ── secret actions ──
+	case SecretActionMsg:
+		if msg.Action == "add" {
+			m.secretForm = NewSecretFormModel(m.factory, m.currentCtx, m.currentNS, m.styles, nil)
+			m.secretForm = m.secretForm.SetSize(m.mainWidth(), m.contentHeight())
+			m.navStack.Push(ViewSecretForm)
+			return m, nil
+		} else if msg.Action == "edit" {
+			m.secretForm = NewSecretFormModel(m.factory, m.currentCtx, m.currentNS, m.styles, msg.Secret)
+			m.secretForm = m.secretForm.SetSize(m.mainWidth(), m.contentHeight())
+			m.navStack.Push(ViewSecretForm)
+			return m, nil
+		} else if msg.Action == "delete" {
+			client, err := m.factory.ForContext(m.currentCtx)
+			if err == nil {
+				kube.DeleteSecret(context.Background(), client, m.currentNS, msg.Secret.Name)
+			}
+			return m, tea.Batch(
+				loadSecretsCmd(m.factory, m.currentCtx, m.currentNS),
+				func() tea.Msg { return SecretSavedMsg{Name: msg.Secret.Name + " (deleted)"} },
+			)
+		}
+
+	case SecretSavedMsg:
+		m.statusText = "✓ Saved secret: " + msg.Name
+		m.statusIsErr = false
+		if m.navStack.Current() == ViewSecretForm {
+			m.navStack.Back()
+		}
+		return m, tea.Batch(
+			loadSecretsCmd(m.factory, m.currentCtx, m.currentNS),
+			clearStatusAfter(4*time.Second),
+		)
+
+	case SecretErrMsg:
+		m.statusText = "Error: " + msg.Err.Error()
 		m.statusIsErr = true
 		return m, clearStatusAfter(5 * time.Second)
 
@@ -205,7 +281,13 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sidebar = m.sidebar.SetCurrent(msg.View)
 		m.sidebarFocused = false
 		m.sidebar = m.sidebar.SetFocused(false)
-		return m, nil
+
+		var cmd tea.Cmd
+		if msg.View == ViewSecretList {
+			cmd = loadSecretsCmd(m.factory, m.currentCtx, m.currentNS)
+		}
+
+		return m, cmd
 
 	// ── status clear ──
 	case statusClearMsg:
@@ -243,8 +325,14 @@ func (m AppModel) updateActiveView(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m.navStack.Current() {
 	case ViewContextList:
 		m.contextView, cmd = m.contextView.Update(msg)
+	case ViewAddContext:
+		m.addContextView, cmd = m.addContextView.Update(msg)
 	case ViewNamespaceList:
 		m.namespaceView, cmd = m.namespaceView.Update(msg)
+	case ViewSecretList:
+		m.secretView, cmd = m.secretView.Update(msg)
+	case ViewSecretForm:
+		m.secretForm, cmd = m.secretForm.Update(msg)
 	}
 	return m, cmd
 }
@@ -283,9 +371,11 @@ func (m AppModel) View() string {
 func (m AppModel) renderViewHeader() string {
 	names := map[ViewState]string{
 		ViewContextList:   "Contexts",
+		ViewAddContext:    "Add Context",
 		ViewNamespaceList: "Namespaces",
 		ViewPodList:       "Pods",
 		ViewSecretList:    "Secrets",
+		ViewSecretForm:    "Secret Form",
 		ViewConfigMapList: "ConfigMaps",
 		ViewPortForward:   "Port Forwards",
 		ViewDebugPod:      "Tools",
@@ -336,8 +426,14 @@ func (m AppModel) renderActiveView() string {
 	switch m.navStack.Current() {
 	case ViewContextList:
 		return m.contextView.View()
+	case ViewAddContext:
+		return m.addContextView.View()
 	case ViewNamespaceList:
 		return m.namespaceView.View()
+	case ViewSecretList:
+		return m.secretView.View()
+	case ViewSecretForm:
+		return m.secretForm.View()
 	default:
 		return lipgloss.NewStyle().
 			Foreground(m.theme.Subtle).
@@ -412,6 +508,22 @@ func loadNamespacesCmd(factory *kube.ClientFactory, contextName string) tea.Cmd 
 			return namespacesErrMsg{err}
 		}
 		return namespacesLoadedMsg{nsList}
+	}
+}
+
+func loadSecretsCmd(factory *kube.ClientFactory, contextName, namespace string) tea.Cmd {
+	return func() tea.Msg {
+		client, err := factory.ForContext(contextName)
+		if err != nil {
+			return secretsErrMsg{err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		secrets, err := kube.ListSecrets(ctx, client, namespace)
+		if err != nil {
+			return secretsErrMsg{err}
+		}
+		return secretsLoadedMsg{secrets}
 	}
 }
 
