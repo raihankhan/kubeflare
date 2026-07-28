@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -15,14 +17,49 @@ import (
 	"github.com/raihankhan/kubeflare/internal/kube"
 )
 
-// logStreamState is shared mutable state across the Bubble Tea model
-// boundary. Bubble Tea models are value-copied, so we have to put anything
-// goroutine-shared behind a pointer that the streaming command holds.
+// logStreamState is the goroutine-shared state for a single log stream.
+// Bubble Tea models are value-copied, so mutable state lives behind a
+// pointer that the streaming command holds.
+//
+// Concurrency: closed is an atomic.Bool so the worker goroutine can poll
+// it without a lock. lineCh/errCh/cancel are protected by mu so the UI
+// goroutine can swap them in Start/Stop without racing the worker.
 type logStreamState struct {
+	mu     sync.Mutex
 	lineCh <-chan string
 	errCh  <-chan error
 	cancel context.CancelFunc
-	closed bool
+	closed atomic.Bool
+}
+
+// snapshot returns the current (lineCh, errCh) under lock. Used by the
+// worker's select statement so it observes a consistent pair.
+func (s *logStreamState) snapshot() (<-chan string, <-chan error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lineCh, s.errCh
+}
+
+// swapCancel atomically replaces the cancel function and returns the
+// previous one (so the caller can invoke it to release the older stream).
+func (s *logStreamState) swapCancel(c context.CancelFunc) (prev context.CancelFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev = s.cancel
+	s.cancel = c
+	return prev
+}
+
+// stop cancels the stream's context. Safe to call concurrently.
+func (s *logStreamState) stop() {
+	s.mu.Lock()
+	c := s.cancel
+	s.cancel = nil
+	s.mu.Unlock()
+	if c != nil {
+		c()
+	}
+	s.closed.Store(true)
 }
 
 // LogStreamModel streams logs from a single pod (and optional container) to
@@ -84,7 +121,7 @@ func (m LogStreamModel) Start(requestID uint64) tea.Cmd {
 	m.requestID = requestID
 	m.lines = nil
 	m.err = ""
-	m.state = &logStreamState{closed: false}
+	m.state = &logStreamState{}
 	return m.openAndTick(requestID)
 }
 
@@ -107,13 +144,14 @@ func (m LogStreamModel) openAndTick(requestID uint64) tea.Cmd {
 				cancel()
 				return logErrMsg{err: err, requestID: requestID}
 			}
+			// Replace any prior cancel so Stop() only cancels the latest.
+			if prev := state.swapCancel(cancel); prev != nil {
+				prev()
+			}
+			state.mu.Lock()
 			state.lineCh = lineCh
 			state.errCh = errCh
-			// Replace any prior cancel so Stop() only cancels the latest.
-			if state.cancel != nil {
-				state.cancel()
-			}
-			state.cancel = cancel
+			state.mu.Unlock()
 			// Immediately request the first line.
 			return readNextLineMsg{requestID: requestID}
 		},
@@ -125,11 +163,7 @@ func (m LogStreamModel) openAndTick(requestID uint64) tea.Cmd {
 // leaking the kube log connection.
 func (m LogStreamModel) Stop() LogStreamModel {
 	if m.state != nil {
-		m.state.closed = true
-		if m.state.cancel != nil {
-			m.state.cancel()
-			m.state.cancel = nil
-		}
+		m.state.stop()
 	}
 	return m
 }
@@ -141,30 +175,37 @@ type readNextLineMsg struct{ requestID uint64 }
 
 func readNextLineCmd(state *logStreamState, requestID uint64) tea.Cmd {
 	return func() tea.Msg {
-		if state.closed {
+		if state.closed.Load() {
 			return logErrMsg{err: fmt.Errorf("stream closed"), requestID: requestID}
+		}
+		// Snapshot the channels under lock so the worker sees a
+		// consistent pair (lineCh, errCh) even if the UI goroutine swaps
+		// them in Start concurrently.
+		lineCh, errCh := state.snapshot()
+		if lineCh == nil || errCh == nil {
+			return logErrMsg{err: fmt.Errorf("stream not initialized"), requestID: requestID}
 		}
 		// Block on the channels (no `default:` fallback) so we only wake
 		// up when a line, error, or channel close actually happens. The
 		// idle-tick re-arm lives in Update; it only fires if neither
 		// channel makes progress within the tick window.
 		select {
-		case line, ok := <-state.lineCh:
+		case line, ok := <-lineCh:
 			if !ok {
-				state.closed = true
+				state.closed.Store(true)
 				return logErrMsg{err: fmt.Errorf("stream closed"), requestID: requestID}
 			}
 			return logLineMsg{line: line, requestID: requestID}
-		case err, ok := <-state.errCh:
+		case err, ok := <-errCh:
 			if !ok {
-				state.closed = true
+				state.closed.Store(true)
 				return logErrMsg{err: fmt.Errorf("stream closed"), requestID: requestID}
 			}
 			if err != nil {
-				state.closed = true
+				state.closed.Store(true)
 				return logErrMsg{err: err, requestID: requestID}
 			}
-			state.closed = true
+			state.closed.Store(true)
 			return logErrMsg{err: fmt.Errorf("stream ended"), requestID: requestID}
 		}
 	}
@@ -233,7 +274,7 @@ func (m LogStreamModel) Update(msg tea.Msg) (LogStreamModel, tea.Cmd) {
 			return m, nil
 		}
 		if m.state != nil {
-			m.state.closed = true
+			m.state.closed.Store(true)
 		}
 		if msg.err != nil && msg.err.Error() != "EOF" && msg.err.Error() != "stream closed" && msg.err.Error() != "stream ended" {
 			m.err = msg.err.Error()

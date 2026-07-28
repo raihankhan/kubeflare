@@ -1139,10 +1139,14 @@ func (m AppModel) statusHints() []KeyHint {
 
 const (
 	sidebarWidth = 24
+	// minMainContentWidth is the minimum usable width for the main view
+	// (after the sidebar and its 1-col border are subtracted). Below
+	// this we hide the sidebar entirely.
+	minMainContentWidth = 15
 	// narrowTerminalMinWidth is the threshold below which the sidebar is
-	// hidden — sidebar (24) + border (1) = 25, leaving at least ~15 cols
-	// for the main content view. Below that the UI is unusable.
-	narrowTerminalMinWidth = 40
+	// hidden. Derived from sidebarWidth + border + minMainContentWidth
+	// so the three stay in sync.
+	narrowTerminalMinWidth = sidebarWidth + 1 + minMainContentWidth
 )
 
 // deleteSecretCmd returns a tea.Cmd that performs a delete + reload. The

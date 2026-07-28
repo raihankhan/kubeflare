@@ -246,8 +246,8 @@ var kubeflareThemeRaw = Theme{
 	WarningSoft: lipgloss.Color("#FFE066"),
 
 	BannerGradient: []lipgloss.Color{
-		lipgloss.Color("#7d48d7ff"),
-		lipgloss.Color("#9182ddff"),
+		lipgloss.Color("#7d48d7"),
+		lipgloss.Color("#9182dd"),
 		lipgloss.Color("#9f86c0"),
 		lipgloss.Color("#be95c4"),
 		lipgloss.Color("#e0b1cb"),

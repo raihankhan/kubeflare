@@ -417,7 +417,9 @@ func buildSectionLabel(width int, label string, color lipgloss.Color) string {
 }
 
 // truncateRunes returns the first n runes of s as a string. Used to
-// context-pill content without cutting multibyte glyphs.
+// context-pill content without cutting multibyte glyphs. If truncation
+// happens, an ellipsis (…) is appended to signal it to the reader,
+// matching the behavior of banner.Truncate.
 func truncateRunes(s string, n int) string {
 	if n <= 0 {
 		return ""
@@ -425,7 +427,7 @@ func truncateRunes(s string, n int) string {
 	count := 0
 	for i := range s {
 		if count == n {
-			return s[:i]
+			return s[:i] + "…"
 		}
 		count++
 	}

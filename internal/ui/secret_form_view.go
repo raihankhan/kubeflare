@@ -218,14 +218,19 @@ func (m SecretFormModel) submit() tea.Cmd {
 		dataLines := strings.Split(m.dataTxt.Value(), "\n")
 		dataMap := make(map[string][]byte)
 		for _, line := range dataLines {
-			line = strings.TrimSpace(line)
-			if line == "" {
+			// Skip blank lines and comments. Trim only the leading/trailing
+			// whitespace of the *key* so multi-line values (PEM, JSON,
+			// dockerconfigjson) are preserved verbatim.
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 				continue
 			}
 			parts := strings.SplitN(line, "=", 2)
 			if len(parts) == 2 {
 				k := strings.TrimSpace(parts[0])
-				v := strings.TrimSpace(parts[1])
+				// Keep the raw value — don't TrimSpace, since that would
+				// drop PEM newlines / leading indentation.
+				v := parts[1]
 				if k != "" {
 					dataMap[k] = []byte(v)
 				}

@@ -223,12 +223,12 @@ func TestTruncateRunes(t *testing.T) {
 		n    int
 		want string
 	}{
-		{"hello", 3, "hel"},
+		{"hello", 3, "hel…"},
 		{"hello", 10, "hello"},
 		{"hello", 0, ""},
 		{"", 5, ""},
 		// Multibyte: "héllo" — 'h','é','l','l','o' = 5 runes.
-		{"héllo", 3, "hél"},
+		{"héllo", 3, "hél…"},
 	}
 	for _, tc := range cases {
 		if got := truncateRunes(tc.in, tc.n); got != tc.want {
