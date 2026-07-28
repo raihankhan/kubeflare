@@ -11,7 +11,10 @@ import (
 
 // ListNamespaces returns all namespace names accessible by the given client.
 // "default" is always sorted first; the rest are alphabetical.
-func ListNamespaces(ctx context.Context, client *kubernetes.Clientset) ([]string, error) {
+func ListNamespaces(ctx context.Context, client kubernetes.Interface) ([]string, error) {
+	if client == nil {
+		return nil, fmt.Errorf("kubernetes client is nil")
+	}
 	nsList, err := client.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("listing namespaces: %w", err)

@@ -1,0 +1,13 @@
+# Build artifacts and tooling that don't belong in the image.
+.git
+.github
+.idea
+.vscode
+dist
+bin
+*.md
+LICENSE
+*.test
+*.out
+coverage.txt
+.DS_Store

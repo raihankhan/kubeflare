@@ -1,0 +1,90 @@
+# goreleaser configuration. See https://goreleaser.com for the schema.
+#
+# Bump VERSION in the Makefile when changing this file; goreleaser
+# reads VERSION from the release tag.
+
+project_name: kubeflare
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - main: ./cmd/kubeflare
+    binary: kubeflare
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: windows
+        goarch: arm64
+    ldflags:
+      - -s -w
+      - -X github.com/raihankhan/kubeflare/pkg/version.Version={{.Version}}
+
+archives:
+  - id: default
+    name_template: "{{ .BinaryName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        format: zip
+    files:
+      - README.md
+      - LICENSE
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+snapshot:
+  name_template: "{{ .Tag }}-next"
+
+release:
+  github:
+    owner: raihankhan
+    name: kubeflare
+
+dockers:
+  - id: kubeflare
+    use: buildx
+    goos: linux
+    goarch: amd64
+    image_templates:
+      - "ghcr.io/raihankhan/kubeflare:{{ .Version }}"
+      - "ghcr.io/raihankhan/kubeflare:latest"
+    dockerfile: Dockerfile
+
+brews:
+  - tap:
+      owner: raihankhan
+      name: homebrew-tap
+    folder: Formula
+
+nix:
+  - nix: |-
+      { lib
+      , buildGoModule
+      , fetchFromGitHub
+      }:
+      buildGoModule rec {
+        pname = "kubeflare";
+        version = "{{ .Version }}";
+        src = fetchFromGitHub {
+          owner = "raihankhan";
+          repo = "kubeflare";
+          rev = "v${version}";
+          sha256 = "{{ .Sha256 }}";
+        };
+        ldflags = [ "-s -w -X github.com/raihankhan/kubeflare/pkg/version.Version=${version}" ];
+        meta = with lib; {
+          description = "TUI for Kubernetes context, namespace, secrets, and configmap management";
+          license = licenses.asl20;
+          platforms = platforms.unix ++ platforms.darwin;
+        };
+      }

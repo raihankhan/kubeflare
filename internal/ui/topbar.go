@@ -7,8 +7,14 @@ import (
 )
 
 // RenderTopBar renders a two-line top bar:
-//   line 1 – context ● + namespace + right-hand hints
-//   line 2 – full-width separator
+//
+//	line 1 – context ● + namespace + right-hand hints
+//	line 2 – full-width separator
+//
+// On terminals narrower than hintMinWidth the hints block is dropped so
+// the right-hand text doesn't get truncated/wrapped into noise.
+const hintMinWidth = 60
+
 func RenderTopBar(width int, ctx, ns string, theme Theme) string {
 	dot := lipgloss.NewStyle().Foreground(theme.Active).Render("●")
 	ctxStr := lipgloss.NewStyle().Foreground(theme.Text).Bold(true).Render(ctx)
@@ -17,20 +23,20 @@ func RenderTopBar(width int, ctx, ns string, theme Theme) string {
 
 	left := " " + dot + " " + ctxStr + sep + nsStr
 
-	hints := lipgloss.NewStyle().Foreground(theme.Subtle).
-		Render("[tab] nav  [?] help  [q] quit  ")
+	var right string
+	if width >= hintMinWidth {
+		right = lipgloss.NewStyle().Foreground(theme.Subtle).
+			Render("[tab] nav  [?] help  [q] quit  ")
+	}
 
 	leftW := lipgloss.Width(left)
-	hintsW := lipgloss.Width(hints)
-	pad := width - leftW - hintsW
-	if pad < 1 {
-		pad = 1
-	}
+	rightW := lipgloss.Width(right)
+	pad := max(width-leftW-rightW, 1)
 
 	row1 := lipgloss.NewStyle().
 		Background(theme.Surface).
 		Width(width).
-		Render(left + strings.Repeat(" ", pad) + hints)
+		Render(left + strings.Repeat(" ", pad) + right)
 
 	row2 := lipgloss.NewStyle().
 		Foreground(theme.Subtle).

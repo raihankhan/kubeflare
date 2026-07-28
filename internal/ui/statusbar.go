@@ -45,7 +45,12 @@ func DefaultHints() []KeyHint {
 		{Key: "↑↓/jk", Desc: "navigate"},
 		{Key: "/", Desc: "search"},
 		{Key: "↵", Desc: "select"},
+		{Key: "space", Desc: "select"},
+		{Key: "X", Desc: "del N"},
+		{Key: "^k", Desc: "palette"},
+		{Key: "u", Desc: "undo"},
 		{Key: "esc", Desc: "back"},
+		{Key: "⌥←", Desc: "back"},
 		{Key: "q", Desc: "quit"},
 	}
 }
