@@ -2,6 +2,7 @@ package ui
 
 import (
 	"io"
+	"strings"
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/list"
@@ -12,7 +13,7 @@ import (
 // NamespaceSelectedMsg is sent when the user picks a namespace.
 type NamespaceSelectedMsg struct{ Namespace string }
 
-// nsItem wraps a namespace name for bubbles/list.
+// nsItem is a single row in the namespace picker.
 type nsItem struct {
 	name      string
 	isCurrent bool
@@ -20,56 +21,85 @@ type nsItem struct {
 
 func (n nsItem) FilterValue() string { return n.name }
 
-// nsDelegate renders namespace list rows.
+// nsDelegate renders one namespace row as a single line with a left accent
+// bar, optional cursor marker, the namespace name, and a right-aligned
+// CURRENT badge for the active namespace.
 type nsDelegate struct {
 	itemWidth int
+	styles    *Styles
 }
 
-func (d nsDelegate) Height() int                             { return 1 }
-func (d nsDelegate) Spacing() int                            { return 0 }
-func (d nsDelegate) Update(_ tea.Msg, _ *list.Model) tea.Cmd { return nil }
+func (d nsDelegate) Height() int  { return 1 }
+func (d nsDelegate) Spacing() int { return 0 }
+func (d nsDelegate) Update(_ tea.Msg, _ *list.Model) tea.Cmd {
+	return nil
+}
 
 func (d nsDelegate) Render(w io.Writer, m list.Model, index int, listItem list.Item) {
 	item, ok := listItem.(nsItem)
 	if !ok {
 		return
 	}
-
 	isSel := index == m.Index()
+	th := d.styles.theme
 
-	dot := "  "
-	if item.isCurrent {
-		dot = lipgloss.NewStyle().Foreground(lipgloss.Color("#B06EF5")).Render("● ")
+	// Left edge: "  " (unselected) or "▌▸ " (selected).
+	prefix := "  "
+	if isSel {
+		bar := lipgloss.NewStyle().Foreground(th.TextAccent).Bold(true).Render("▌")
+		cursor := lipgloss.NewStyle().Foreground(th.TextAccent).Bold(true).Render("▸")
+		prefix = bar + cursor + " "
 	}
 
-	label := dot + item.name
-	if item.isCurrent {
-		label += lipgloss.NewStyle().Foreground(lipgloss.Color("#4A3560")).Render("  ─ current")
-	}
-
-	var rendered string
+	var nameStyle lipgloss.Style
 	switch {
 	case isSel && item.isCurrent:
-		rendered = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#EDE0FF")).Bold(true).
-			Background(lipgloss.Color("#1A0030")).Width(d.itemWidth).
-			Render(label)
+		nameStyle = d.styles.TextBright.Bold(true)
 	case isSel:
-		rendered = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#C0A0FF")).Bold(true).
-			Background(lipgloss.Color("#1A0030")).Width(d.itemWidth).
-			Render(label)
+		nameStyle = d.styles.ActiveItem
 	case item.isCurrent:
-		rendered = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#B06EF5")).Bold(true).
-			Render(label)
+		nameStyle = d.styles.TextEmphasis.Bold(true)
 	default:
-		rendered = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#EDE0FF")).
-			Render(label)
+		nameStyle = d.styles.NormalItem
 	}
 
-	io.WriteString(w, rendered) //nolint:errcheck
+	prefixW := lipgloss.Width(prefix)
+	badgeW := 0
+	if item.isCurrent {
+		badgeW = 9 // " CURRENT "
+	}
+	nameBudget := d.itemWidth - prefixW - badgeW - 1
+	if nameBudget < 4 {
+		nameBudget = 4
+	}
+	name := nameStyle.Render(Truncate(item.name, nameBudget))
+
+	badge := ""
+	if item.isCurrent {
+		badge = lipgloss.NewStyle().
+			Foreground(th.Primary).
+			Bold(true).
+			Padding(0, 1).
+			Render("CURRENT")
+	}
+
+	row := prefix + name
+	if badge != "" {
+		visibleSoFar := prefixW + lipgloss.Width(name)
+		gap := d.itemWidth - visibleSoFar - lipgloss.Width(badge)
+		if gap < 1 {
+			gap = 1
+		}
+		row = row + strings.Repeat(" ", gap) + badge
+	}
+	row = padToWidth(row, d.itemWidth)
+
+	if isSel {
+		bg := d.styles.RowSelected.Width(d.itemWidth)
+		row = bg.Render(row)
+	}
+
+	io.WriteString(w, row) //nolint:errcheck
 }
 
 // NamespaceListModel is the namespace-picker view.
@@ -81,16 +111,13 @@ type NamespaceListModel struct {
 }
 
 func NewNamespaceListModel(styles *Styles) NamespaceListModel {
-	d := nsDelegate{itemWidth: 80}
+	d := nsDelegate{itemWidth: 80, styles: styles}
 	l := list.New(nil, d, 80, 20)
 	l.SetShowTitle(false)
 	l.SetShowHelp(false)
 	l.SetShowStatusBar(true)
 	l.SetFilteringEnabled(true)
-	l.Styles.StatusBar = lipgloss.NewStyle().Foreground(lipgloss.Color("#6A4A8A")).Padding(0, 1)
-	l.Styles.FilterCursor = lipgloss.NewStyle().Foreground(lipgloss.Color("#B06EF5"))
-	l.FilterInput.PromptStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#9370DB"))
-	l.FilterInput.TextStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#EDE0FF"))
+	applyListTheme(&l, styles)
 
 	return NamespaceListModel{list: l, styles: styles, loading: true, width: 80}
 }
@@ -112,7 +139,7 @@ func (m NamespaceListModel) SetNamespaces(namespaces []string, currentNS string)
 func (m NamespaceListModel) SetSize(w, h int) NamespaceListModel {
 	m.width = w
 	m.list.SetSize(w, h)
-	m.list.SetDelegate(nsDelegate{itemWidth: w})
+	m.list.SetDelegate(nsDelegate{itemWidth: w, styles: m.styles})
 	return m
 }
 
@@ -140,10 +167,10 @@ func (m NamespaceListModel) Update(msg tea.Msg) (NamespaceListModel, tea.Cmd) {
 
 func (m NamespaceListModel) View() string {
 	if m.loading {
-		return lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#9370DB")).
-			Padding(1, 2).
-			Render("Loading namespaces…")
+		return m.styles.TextMuted.Padding(1, 2).Render("Loading namespaces…")
+	}
+	if len(m.list.Items()) == 0 {
+		return m.styles.TextMuted.Padding(2, 4).Render("No namespaces found in this context.")
 	}
 	return m.list.View()
 }

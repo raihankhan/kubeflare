@@ -31,4 +31,7 @@ go.work.sum
 # .idea/
 # .vscode/
 
+# macOS
+.DS_Store
+
 ./kubeflare

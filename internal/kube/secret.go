@@ -10,7 +10,7 @@ import (
 )
 
 // ListSecrets retrieves a list of Secrets in a specific namespace.
-func ListSecrets(ctx context.Context, client *kubernetes.Clientset, namespace string) ([]corev1.Secret, error) {
+func ListSecrets(ctx context.Context, client kubernetes.Interface, namespace string) ([]corev1.Secret, error) {
 	if client == nil {
 		return nil, fmt.Errorf("kubernetes client is nil")
 	}
@@ -24,7 +24,7 @@ func ListSecrets(ctx context.Context, client *kubernetes.Clientset, namespace st
 }
 
 // CreateSecret creates a new secret in the target namespace.
-func CreateSecret(ctx context.Context, client *kubernetes.Clientset, namespace string, secret *corev1.Secret) error {
+func CreateSecret(ctx context.Context, client kubernetes.Interface, namespace string, secret *corev1.Secret) error {
 	if client == nil {
 		return fmt.Errorf("kubernetes client is nil")
 	}
@@ -37,7 +37,7 @@ func CreateSecret(ctx context.Context, client *kubernetes.Clientset, namespace s
 }
 
 // UpdateSecret updates an existing secret in the target namespace.
-func UpdateSecret(ctx context.Context, client *kubernetes.Clientset, namespace string, secret *corev1.Secret) error {
+func UpdateSecret(ctx context.Context, client kubernetes.Interface, namespace string, secret *corev1.Secret) error {
 	if client == nil {
 		return fmt.Errorf("kubernetes client is nil")
 	}
@@ -50,7 +50,7 @@ func UpdateSecret(ctx context.Context, client *kubernetes.Clientset, namespace s
 }
 
 // DeleteSecret removes a secret from the target namespace.
-func DeleteSecret(ctx context.Context, client *kubernetes.Clientset, namespace, name string) error {
+func DeleteSecret(ctx context.Context, client kubernetes.Interface, namespace, name string) error {
 	if client == nil {
 		return fmt.Errorf("kubernetes client is nil")
 	}

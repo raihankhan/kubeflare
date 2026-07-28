@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/list"
@@ -14,21 +15,26 @@ import (
 // ContextSelectedMsg is sent when the user chooses a context to switch to.
 type ContextSelectedMsg struct{ ContextName string }
 
-// contextItem wraps kube.KubeContext for the bubbles/list.
+// contextItem is a single row in the context picker.
 type contextItem struct {
 	ctx kube.KubeContext
 }
 
-func (c contextItem) FilterValue() string { return c.ctx.Name }
+func (c contextItem) FilterValue() string { return c.ctx.Name + " " + c.ctx.Cluster }
 
-// contextDelegate renders context list rows.
+// contextDelegate renders one context row as a single line with a left
+// accent bar, optional cursor marker, the context name, and a right-aligned
+// ACTIVE badge for the active context.
 type contextDelegate struct {
 	itemWidth int
+	styles    *Styles
 }
 
-func (d contextDelegate) Height() int                             { return 2 }
-func (d contextDelegate) Spacing() int                            { return 1 }
-func (d contextDelegate) Update(_ tea.Msg, _ *list.Model) tea.Cmd { return nil }
+func (d contextDelegate) Height() int  { return 1 }
+func (d contextDelegate) Spacing() int { return 0 }
+func (d contextDelegate) Update(_ tea.Msg, _ *list.Model) tea.Cmd {
+	return nil
+}
 
 func (d contextDelegate) Render(w io.Writer, m list.Model, index int, listItem list.Item) {
 	item, ok := listItem.(contextItem)
@@ -37,50 +43,79 @@ func (d contextDelegate) Render(w io.Writer, m list.Model, index int, listItem l
 	}
 	c := item.ctx
 	isSel := index == m.Index()
+	th := d.styles.theme
 
-	// ── line 1: name ────────────────────────────────────────────────────────
-	dot := "  "
-	if c.IsActive {
-		dot = lipgloss.NewStyle().Foreground(lipgloss.Color("#B06EF5")).Render("● ")
+	// Row content: "  ▸ <name>               [ACTIVE]"
+	// We build the visible segments first, then pad/trim to itemWidth.
+	// Left-edge layout:
+	//   unselected: "  "   (2 spaces, same as cursor width so columns align)
+	//   selected:   "▌▸ "  (1 accent bar + 1 cursor glyph + 1 space)
+	prefix := "  "
+	if isSel {
+		bar := lipgloss.NewStyle().Foreground(th.TextAccent).Bold(true).Render("▌")
+		cursor := lipgloss.NewStyle().Foreground(th.TextAccent).Bold(true).Render("▸")
+		prefix = bar + cursor + " "
 	}
 
+	// Name color/style by state.
 	var nameStyle lipgloss.Style
 	switch {
 	case isSel && c.IsActive:
-		nameStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#EDE0FF")).Bold(true)
+		nameStyle = d.styles.TextBright.Bold(true)
 	case isSel:
-		nameStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#C0A0FF")).Bold(true)
+		nameStyle = d.styles.ActiveItem
 	case c.IsActive:
-		nameStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#B06EF5")).Bold(true)
+		nameStyle = d.styles.TextEmphasis.Bold(true)
 	default:
-		nameStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#EDE0FF"))
+		nameStyle = d.styles.NormalItem
 	}
 
-	name := dot + nameStyle.Render(c.Name)
+	// Compute budget for the name. The ACTIVE badge on the right is up to
+	// ~9 visible chars (" ACTIVE "); leave room for it when present.
+	prefixW := lipgloss.Width(prefix)
+	badgeW := 0
 	if c.IsActive {
-		name += lipgloss.NewStyle().Foreground(lipgloss.Color("#4A3560")).Render("  ─ active")
+		badgeW = 9 // " ACTIVE "
+	}
+	nameBudget := d.itemWidth - prefixW - badgeW - 1 // 1 = trailing space
+	if nameBudget < 4 {
+		nameBudget = 4
+	}
+	name := nameStyle.Render(Truncate(c.Name, nameBudget))
+
+	// Right-aligned ACTIVE badge.
+	badge := ""
+	if c.IsActive {
+		badge = lipgloss.NewStyle().
+			Foreground(th.Primary).
+			Bold(true).
+			Padding(0, 1).
+			Render("ACTIVE")
 	}
 
-	// ── line 2: metadata ─────────────────────────────────────────────────────
-	nsLabel := lipgloss.NewStyle().Foreground(lipgloss.Color("#9370DB")).Render("ns: " + c.Namespace)
-	serverLabel := ""
-	if c.Server != "" {
-		serverLabel = lipgloss.NewStyle().Foreground(lipgloss.Color("#4A3560")).
-			Render("  " + truncate(c.Server, 50))
+	// Compose the row, then pad to itemWidth so the right edge aligns.
+	row := prefix + name
+	if badge != "" {
+		// padToWidth accounts for ANSI escapes.
+		visibleSoFar := prefixW + lipgloss.Width(name)
+		gap := d.itemWidth - visibleSoFar - lipgloss.Width(badge)
+		if gap < 1 {
+			gap = 1
+		}
+		row = row + strings.Repeat(" ", gap) + badge
 	}
-	meta := "    " + nsLabel + serverLabel
+	row = padToWidth(row, d.itemWidth)
 
-	// ── selection highlight (full row background) ────────────────────────────
+	// Apply selection background last so it covers the full width.
 	if isSel {
-		bg := lipgloss.NewStyle().Background(lipgloss.Color("#1A0030")).Width(d.itemWidth)
-		name = bg.Render(name)
-		meta = bg.Render(meta)
+		bg := d.styles.RowSelected.Width(d.itemWidth)
+		row = bg.Render(row)
 	}
 
-	fmt.Fprintf(w, "%s\n%s", name, meta) //nolint:errcheck
+	fmt.Fprint(w, row) //nolint:errcheck
 }
 
-// ContextListModel is the main context-picker view.
+// ContextListModel is the context picker view.
 type ContextListModel struct {
 	list    list.Model
 	styles  *Styles
@@ -89,16 +124,13 @@ type ContextListModel struct {
 }
 
 func NewContextListModel(styles *Styles) ContextListModel {
-	d := contextDelegate{itemWidth: 80}
+	d := contextDelegate{itemWidth: 80, styles: styles}
 	l := list.New(nil, d, 80, 20)
 	l.SetShowTitle(false)
 	l.SetShowHelp(false)
 	l.SetShowStatusBar(true)
 	l.SetFilteringEnabled(true)
-	l.Styles.StatusBar = lipgloss.NewStyle().Foreground(lipgloss.Color("#6A4A8A")).Padding(0, 1)
-	l.Styles.FilterCursor = lipgloss.NewStyle().Foreground(lipgloss.Color("#B06EF5"))
-	l.FilterInput.PromptStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#9370DB"))
-	l.FilterInput.TextStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#EDE0FF"))
+	applyListTheme(&l, styles)
 
 	return ContextListModel{list: l, styles: styles, loading: true, width: 80}
 }
@@ -116,7 +148,7 @@ func (m ContextListModel) SetContexts(contexts []kube.KubeContext, _ string) Con
 func (m ContextListModel) SetSize(w, h int) ContextListModel {
 	m.width = w
 	m.list.SetSize(w, h)
-	m.list.SetDelegate(contextDelegate{itemWidth: w})
+	m.list.SetDelegate(contextDelegate{itemWidth: w, styles: m.styles})
 	return m
 }
 
@@ -141,19 +173,12 @@ func (m ContextListModel) Update(msg tea.Msg) (ContextListModel, tea.Cmd) {
 
 func (m ContextListModel) View() string {
 	if m.loading {
-		return lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#9370DB")).
-			Padding(1, 2).
-			Render("Loading contexts…")
+		return m.styles.TextMuted.Padding(1, 2).Render("Loading contexts…")
+	}
+	if len(m.list.Items()) == 0 {
+		empty := m.styles.TextMuted.Padding(2, 4).Render("No contexts found in kubeconfig.")
+		hint := m.styles.TextFaint.Padding(0, 4).Render("Use \"Add Context\" from the sidebar to add one.")
+		return empty + "\n" + hint
 	}
 	return m.list.View()
-}
-
-// truncate shortens a string to n visible runes with a trailing ellipsis.
-func truncate(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n-1]) + "…"
 }

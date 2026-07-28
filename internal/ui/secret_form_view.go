@@ -51,8 +51,8 @@ func NewSecretFormModel(factory *kube.ClientFactory, ctxName, nsName string, sty
 	nameInp := textinput.New()
 	nameInp.Placeholder = "Secret Name"
 	nameInp.CharLimit = 253
-	nameInp.PromptStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#C0A0FF"))
-	nameInp.TextStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#EDE0FF"))
+	nameInp.PromptStyle = styles.InputPrompt
+	nameInp.TextStyle = styles.InputText
 	nameInp.Focus()
 
 	typeIdx := 0
@@ -74,7 +74,7 @@ func NewSecretFormModel(factory *kube.ClientFactory, ctxName, nsName string, sty
 		}
 		var b strings.Builder
 		for k, v := range existing.Data {
-			b.WriteString(fmt.Sprintf("%s=%s\n", k, string(v)))
+			fmt.Fprintf(&b, "%s=%s\n", k, string(v))
 		}
 		dataTxt.SetValue(b.String())
 	}
@@ -190,14 +190,14 @@ func (m *SecretFormModel) updateFocus() tea.Cmd {
 	m.nameInp.Blur()
 	m.dataTxt.Blur()
 
-	m.nameInp.PromptStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#9370DB"))
-	m.nameInp.TextStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#9370DB"))
+	m.nameInp.PromptStyle = m.styles.InputPromptDim
+	m.nameInp.TextStyle = m.styles.InputTextDim
 
 	switch m.focused {
 	case 0:
 		cmds = append(cmds, m.nameInp.Focus())
-		m.nameInp.PromptStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#C0A0FF"))
-		m.nameInp.TextStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#EDE0FF"))
+		m.nameInp.PromptStyle = m.styles.InputPrompt
+		m.nameInp.TextStyle = m.styles.InputText
 	case 1:
 		// inline selector doesn't use Focus()
 	case 2:
@@ -210,7 +210,7 @@ func (m SecretFormModel) submit() tea.Cmd {
 	return func() tea.Msg {
 		name := strings.TrimSpace(m.nameInp.Value())
 		if name == "" {
-			return fmt.Errorf("secret name cannot be empty")
+			return SecretErrMsg{Err: fmt.Errorf("secret name cannot be empty")}
 		}
 
 		secType := corev1.SecretType(secretTypes[m.typeIdx])
@@ -248,6 +248,16 @@ func (m SecretFormModel) submit() tea.Cmd {
 
 		// Import context
 		importCtx := context.Background()
+
+		// Pre-flight: TLS secrets must have valid PEM bytes before we
+		// hand them to the API server. Saves a round-trip and surfaces a
+		// cleaner error message.
+		if secType == corev1.SecretTypeTLS {
+			if err := kube.ValidateTLSData(dataMap); err != nil {
+				return SecretErrMsg{Err: fmt.Errorf("invalid TLS secret: %w", err)}
+			}
+		}
+
 		if m.isEdit {
 			err = kube.UpdateSecret(importCtx, client, m.nsName, secret)
 		} else {
@@ -269,29 +279,30 @@ func (m SecretFormModel) View() string {
 	if m.isEdit {
 		action = "Update"
 	}
-	title := lipgloss.NewStyle().Foreground(lipgloss.Color("#C0A0FF")).Bold(true).Render(action + " Secret\n")
+	title := m.styles.TextAccent.Bold(true).Render(action + " Secret\n")
 	b.WriteString(title)
 	b.WriteString("\n")
 
-	b.WriteString(m.nameInp.View() + "\n\n")
+	b.WriteString(m.nameInp.View())
+	b.WriteString("\n\n")
 
-	typeColor := "#9370DB"
+	var typeStr string
 	if m.focused == 1 {
-		typeColor = "#C0A0FF"
-	}
-	typeStr := lipgloss.NewStyle().Foreground(lipgloss.Color(typeColor)).Render("Secret Type:")
-	if m.focused == 1 {
-		typeStr += lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF")).Bold(true).Render("  ← " + secretTypes[m.typeIdx] + " →")
+		typeStr = m.styles.TextAccent.Render("Secret Type:")
+		typeStr += m.styles.PureWhite.Bold(true).Render("  ← " + secretTypes[m.typeIdx] + " →")
 	} else {
-		typeStr += lipgloss.NewStyle().Foreground(lipgloss.Color("#9370DB")).Render("  " + secretTypes[m.typeIdx])
+		typeStr = m.styles.TextMuted.Render("Secret Type:  " + secretTypes[m.typeIdx])
 	}
-	b.WriteString(typeStr + "\n\n")
+	b.WriteString(typeStr)
+	b.WriteString("\n\n")
 
-	dataLabel := lipgloss.NewStyle().Foreground(lipgloss.Color("#9370DB")).Render("Secret Data (KEY=VALUE pairs):")
-	b.WriteString(dataLabel + "\n")
-	b.WriteString(m.dataTxt.View() + "\n")
+	dataLabel := m.styles.TextMuted.Render("Secret Data (KEY=VALUE pairs):")
+	b.WriteString(dataLabel)
+	b.WriteString("\n")
+	b.WriteString(m.dataTxt.View())
+	b.WriteString("\n")
 
-	saveHint := lipgloss.NewStyle().Foreground(lipgloss.Color("#be95c4")).Render("\nPress Ctrl+S to save, ESC to cancel.")
+	saveHint := m.styles.TextFaint.Render("\nPress Ctrl+S to save, ESC to cancel.")
 	b.WriteString(saveHint)
 
 	return lipgloss.NewStyle().Padding(1, 2).Render(b.String())
@@ -299,6 +310,14 @@ func (m SecretFormModel) View() string {
 
 func (m SecretFormModel) SetSize(w, h int) SecretFormModel {
 	m.width = w
-	m.dataTxt.SetWidth(w - 4)
+	// The view wraps content in Padding(1, 2), so the inputs lose 4 cols.
+	innerW := max(w-4, 8)
+	m.nameInp.Width = innerW
+	m.dataTxt.SetWidth(innerW)
+	// Height budget for the textarea: container height minus title (2),
+	// type-selector row (2), labels (3) and the save hint (1). Reserve
+	// some slack for borders/padding.
+	txtH := max(h-9, 3)
+	m.dataTxt.SetHeight(txtH)
 	return m
 }
