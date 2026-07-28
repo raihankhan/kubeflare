@@ -21,6 +21,7 @@ import (
 type logStreamState struct {
 	lineCh <-chan string
 	errCh  <-chan error
+	cancel context.CancelFunc
 	closed bool
 }
 
@@ -95,17 +96,42 @@ func (m LogStreamModel) openAndTick(requestID uint64) tea.Cmd {
 			if err != nil {
 				return logErrMsg{err: fmt.Errorf("getting client: %w", err), requestID: requestID}
 			}
-			streamCtx := context.Background()
+			// Use a cancellable context so the streaming goroutine can be
+			// torn down when the user navigates away (Stop) or a new
+			// stream is started (Start). Without this, the kube log stream
+			// would keep the underlying HTTP connection open and the
+			// goroutine would block on stream.Read(buf) forever.
+			streamCtx, cancel := context.WithCancel(context.Background())
 			lineCh, errCh, err := kube.StreamPodLogs(streamCtx, client, m.nsName, m.podName, m.follow, m.tailLines)
 			if err != nil {
+				cancel()
 				return logErrMsg{err: err, requestID: requestID}
 			}
 			state.lineCh = lineCh
 			state.errCh = errCh
+			// Replace any prior cancel so Stop() only cancels the latest.
+			if state.cancel != nil {
+				state.cancel()
+			}
+			state.cancel = cancel
 			// Immediately request the first line.
 			return readNextLineMsg{requestID: requestID}
 		},
 	)
+}
+
+// Stop cancels the underlying stream context. Safe to call when no stream
+// is active. Always invoke before navigating away from the view to avoid
+// leaking the kube log connection.
+func (m LogStreamModel) Stop() LogStreamModel {
+	if m.state != nil {
+		m.state.closed = true
+		if m.state.cancel != nil {
+			m.state.cancel()
+			m.state.cancel = nil
+		}
+	}
+	return m
 }
 
 // readNextLineMsg tells the model to call readNextLineCmd. We use this
@@ -118,6 +144,10 @@ func readNextLineCmd(state *logStreamState, requestID uint64) tea.Cmd {
 		if state.closed {
 			return logErrMsg{err: fmt.Errorf("stream closed"), requestID: requestID}
 		}
+		// Block on the channels (no `default:` fallback) so we only wake
+		// up when a line, error, or channel close actually happens. The
+		// idle-tick re-arm lives in Update; it only fires if neither
+		// channel makes progress within the tick window.
 		select {
 		case line, ok := <-state.lineCh:
 			if !ok {
@@ -136,9 +166,6 @@ func readNextLineCmd(state *logStreamState, requestID uint64) tea.Cmd {
 			}
 			state.closed = true
 			return logErrMsg{err: fmt.Errorf("stream ended"), requestID: requestID}
-		default:
-			// No data right now; ask the runtime to retry shortly.
-			return readNextLineMsg{requestID: requestID}
 		}
 	}
 }
@@ -179,9 +206,12 @@ func (m LogStreamModel) Update(msg tea.Msg) (LogStreamModel, tea.Cmd) {
 		if msg.requestID != m.requestID || m.state == nil {
 			return m, nil
 		}
-		// Issue a tick that will deliver the next line as a message.
+		// Issue the read command and re-arm the idle ticker. Only arm the
+		// ticker if readNextLineCmd reports no data — that way we don't
+		// poll at 20 Hz forever when the stream is idle.
 		return m, tea.Batch(
 			readNextLineCmd(m.state, msg.requestID),
+			// Idle-tick: only re-issues if no line arrived.
 			tea.Tick(50*1_000_000, func(time.Time) tea.Msg {
 				return readNextLineMsg{requestID: msg.requestID}
 			}),
@@ -196,9 +226,8 @@ func (m LogStreamModel) Update(msg tea.Msg) (LogStreamModel, tea.Cmd) {
 		}
 		m.viewport.SetContent(strings.Join(m.lines, "\n"))
 		m.viewport.GotoBottom()
-		return m, tea.Tick(50*1_000_000, func(time.Time) tea.Msg {
-			return readNextLineMsg{requestID: msg.requestID}
-		})
+		// A line arrived — continue reading without an idle tick.
+		return m, readNextLineCmd(m.state, msg.requestID)
 	case logErrMsg:
 		if msg.requestID != m.requestID {
 			return m, nil

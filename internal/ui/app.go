@@ -698,6 +698,11 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// ── back navigation ──
 	case NavigateBackMsg:
+		// If the log stream was active, cancel it now so the streaming
+		// goroutine and the underlying kube log connection are released.
+		if m.navStack.Current() == ViewLogStream {
+			m.logStreamView = m.logStreamView.Stop()
+		}
 		prev := m.navStack.Back()
 		m.sidebar = m.sidebar.SetCurrent(prev)
 		return m, nil
@@ -809,9 +814,10 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		// Left-click → switch sidebar items if the click landed inside
-		// the sidebar's nav rows. Other regions fall through to the
-		// underlying bubble list component (which handles its own
-		// scrolling via Update chaining below).
+		// the sidebar's nav rows. Other clicks and wheel events fall
+		// through to the active view's Update so the bubble list (or
+		// other widget) can handle them — including row selection and
+		// scrolling.
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
 			if m.width >= narrowTerminalMinWidth && msg.X < sidebarWidth {
 				if idx := m.sidebar.RowAt(msg.Y - 2); idx >= 0 { // -2 for top bar
@@ -823,9 +829,9 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
-		// Wheel events and non-sidebar clicks fall through to the list
-		// delegate via the standard routing path.
-		return m, nil
+		// Fall through: dispatch the mouse event to the active view so
+		// wheel / non-sidebar clicks reach the underlying component.
+		return m.updateActiveView(msg)
 	}
 
 	// ── delegate to active sub-model ──
@@ -893,31 +899,27 @@ func (m AppModel) View() string {
 
 	out := lipgloss.JoinVertical(lipgloss.Left, topBar, body, statusBar)
 
-	// Overlay the confirm dialog if open.
+	// Overlay the confirm dialog if open. The dialog is composited on top of
+	// the existing frame so the top bar, sidebar, and main pane stay
+	// visible behind a centered modal — instead of being replaced by a
+	// whitespace-padded block (which is what lipgloss.Place would do).
 	if m.confirmDialog != nil {
 		dialog := m.confirmDialog.View()
-		// Center horizontally over the full screen.
 		dlW := lipgloss.Width(dialog)
 		dlH := lipgloss.Height(dialog)
-		leftPad := max((m.width-dlW)/2, 0)
-		topPad := max((m.height-dlH)/2, 0)
-		overlay := lipgloss.NewStyle().Padding(0, leftPad, topPad, 0).Render(dialog)
-		// Render the dialog into the existing frame using place-overlay.
-		out = lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, dialog,
-			lipgloss.WithWhitespaceChars(" "),
-			lipgloss.WithWhitespaceForeground(m.theme.Whitespace),
-		)
-		_ = overlay
+		x := max((m.width-dlW)/2, 0)
+		y := max((m.height-dlH)/2, 0)
+		out = overlayAt(out, dialog, x, y, m.width)
 	}
 
 	// Overlay the global search palette if open. We render it last so
 	// it sits on top of every other view, including the confirm dialog.
 	if m.palette != nil {
 		palette := m.palette.View()
-		out = lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Top, palette,
-			lipgloss.WithWhitespaceChars(" "),
-			lipgloss.WithWhitespaceForeground(m.theme.Whitespace),
-		)
+		pW := lipgloss.Width(palette)
+		x := max((m.width-pW)/2, 0)
+		y := 2 // small offset from the top edge
+		out = overlayAt(out, palette, x, y, m.width)
 	}
 	return out
 }

@@ -104,6 +104,30 @@ func TestAddNewContext(t *testing.T) {
 	}
 }
 
+func TestAddNewContextRejectsBadNames(t *testing.T) {
+	path := writeTestKubeconfig(t)
+	cases := []struct {
+		name      string
+		ctx, cluster, user, url string
+	}{
+		{"empty context", "", "cluster", "user", "https://x.test"},
+		{"path traversal cluster", "ctx", "../../etc/passwd", "user", "https://x.test"},
+		{"newline injection", "ctx", "cluster\nfoo", "user", "https://x.test"},
+		{"yaml-significant bracket", "ctx", "cluster", "user}", "https://x.test"},
+		{"control char", "ctx", "cluster", "user\x00name", "https://x.test"},
+		{"bad url scheme", "ctx", "cluster", "user", "ftp://x.test"},
+		{"url with newline", "ctx", "cluster", "user", "https://x.test\nfoo"},
+		{"url without scheme", "ctx", "cluster", "user", "x.test"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := AddNewContext(path, tc.ctx, tc.cluster, tc.url, tc.user, "tok"); err == nil {
+				t.Errorf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
 func TestListContextsMissingFile(t *testing.T) {
 	_, err := ListContexts(filepath.Join(t.TempDir(), "missing"))
 	if err == nil {

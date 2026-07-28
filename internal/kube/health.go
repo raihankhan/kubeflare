@@ -29,10 +29,10 @@ func CheckHealth(ctx context.Context, client kubernetes.Interface) HealthReport 
 		hr.Warnings = append(hr.Warnings, "no client")
 		return hr
 	}
-	bg, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 
-	// 1. Server version — proves the API server is reachable.
+	// 1. Server version — proves the API server is reachable. This is
+	// out-of-band of the timeout context so a partial first probe doesn't
+	// poison subsequent ones.
 	info, err := client.Discovery().ServerVersion()
 	if err != nil {
 		hr.Warnings = append(hr.Warnings, "discovery: "+err.Error())
@@ -40,6 +40,11 @@ func CheckHealth(ctx context.Context, client kubernetes.Interface) HealthReport 
 	}
 	hr.Reachable = true
 	hr.ServerVersion = info.GitVersion
+
+	// 2 & 3: a fresh timeout context for the remaining probes so a
+	// timeout on the nodes call doesn't cancel the namespaces call too.
+	bg, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 
 	// 2. Nodes — basic health: how many we have and how many are Ready.
 	if nodes, err := client.CoreV1().Nodes().List(bg, metav1.ListOptions{}); err == nil && nodes != nil {

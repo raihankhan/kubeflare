@@ -2,7 +2,9 @@ package kube
 
 import (
 	"fmt"
+	"net/url"
 	"sort"
+	"strings"
 
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/clientcmd/api"
@@ -102,7 +104,22 @@ func SetContextNamespace(kubeconfigPath, contextName, namespace string) error {
 }
 
 // AddNewContext adds a new context, cluster, and user to the kubeconfig.
+// All identifiers (contextName, clusterName, userName) and the serverURL
+// are validated before being written to disk.
 func AddNewContext(kubeconfigPath, contextName, clusterName, serverURL, userName, token string) error {
+	if err := validateKubeName(contextName); err != nil {
+		return fmt.Errorf("context name: %w", err)
+	}
+	if err := validateKubeName(clusterName); err != nil {
+		return fmt.Errorf("cluster name: %w", err)
+	}
+	if err := validateKubeName(userName); err != nil {
+		return fmt.Errorf("user name: %w", err)
+	}
+	if err := validateServerURL(serverURL); err != nil {
+		return fmt.Errorf("server URL: %w", err)
+	}
+
 	config, err := clientcmd.LoadFromFile(kubeconfigPath)
 	if err != nil {
 		return fmt.Errorf("loading kubeconfig: %w", err)
@@ -132,6 +149,55 @@ func AddNewContext(kubeconfigPath, contextName, clusterName, serverURL, userName
 
 	if err := clientcmd.WriteToFile(*config, kubeconfigPath); err != nil {
 		return fmt.Errorf("writing kubeconfig: %w", err)
+	}
+	return nil
+}
+
+// validateKubeName ensures a kubeconfig identifier is safe to write.
+// Names must be non-empty, must not contain whitespace, control chars, or
+// the YAML-significant characters `=`, `{`, `}`, `[`, `]`, `,`. The 253
+// length cap mirrors the DNS subdomain rule kubernetes uses for many of
+// its own identifiers.
+func validateKubeName(name string) error {
+	if name == "" {
+		return fmt.Errorf("must not be empty")
+	}
+	if len(name) > 253 {
+		return fmt.Errorf("must be 253 characters or fewer")
+	}
+	for _, r := range name {
+		switch {
+		case r == '=' || r == '{' || r == '}' || r == '[' || r == ']' || r == ',':
+			return fmt.Errorf("must not contain %q", r)
+		case r <= 0x20 || r == 0x7f:
+			return fmt.Errorf("must not contain whitespace or control characters")
+		case r == '/' || r == '\\':
+			return fmt.Errorf("must not contain path separators")
+		}
+	}
+	return nil
+}
+
+// validateServerURL ensures the cluster server URL is a syntactically valid
+// http or https URL with a host and an explicit scheme.
+func validateServerURL(raw string) error {
+	if raw == "" {
+		return fmt.Errorf("must not be empty")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("scheme must be http or https (got %q)", u.Scheme)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("host must be present")
+	}
+	// Reject embedded newlines / control chars (defense against header
+	// injection via URL parsers that tolerate them).
+	if strings.ContainsAny(raw, "\r\n\t") {
+		return fmt.Errorf("must not contain control characters")
 	}
 	return nil
 }
